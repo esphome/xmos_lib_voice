@@ -229,15 +229,13 @@ void agc_process_frame(agc_state_t *agc,
         // can be applied by multiplying element-wise using the VPU.
         int32_t lc_scale[AGC_FRAME_ADVANCE];
         bfp_s32_t lc_scale_bfp;
-        bfp_s32_init(&lc_scale_bfp, lc_scale, lc_target_gain.exp, AGC_FRAME_ADVANCE, 0);
-        bfp_s32_set(&lc_scale_bfp, lc_target_gain.mant, lc_target_gain.exp);
 
-        if (float_s32_gt(lc_target_gain, agc->lc_gain)) {
-            // Add some headroom to avoid changing the exponent when gradually transitioning from
-            // previous lc_gain to lc_target_gain. Anyway, 32 bits of precision is unnecessary.
-            bfp_s32_shl(&lc_scale_bfp, &lc_scale_bfp, -8);
-            lc_scale_bfp.exp += 8;
-        }
+        // All values of the transition are between the previous lc_gain and lc_target_gain.
+        // The array uses the exponent of the larger of the two, so that each value fits.
+        float_s32_t lc_scale_max = float_s32_gt(agc->lc_gain, lc_target_gain) ? agc->lc_gain : lc_target_gain;
+        exponent_t lc_scale_exp = lc_scale_max.exp - HR_S32(lc_scale_max.mant);
+        bfp_s32_init(&lc_scale_bfp, lc_scale, lc_scale_exp, AGC_FRAME_ADVANCE, 0);
+        bfp_s32_set(&lc_scale_bfp, float_s32_to_s32(lc_target_gain, lc_scale_exp), lc_scale_exp);
 
         for (unsigned idx = 0; idx < AGC_FRAME_ADVANCE; ++idx) {
             if (float_s32_gt(agc->lc_gain, lc_target_gain)) {
@@ -257,6 +255,8 @@ void agc_process_frame(agc_state_t *agc,
             }
         }
 
+        // The values of a transition down are larger than lc_target_gain, so the headroom is less.
+        bfp_s32_headroom(&lc_scale_bfp);
         bfp_s32_mul(&output_bfp, &output_bfp, &lc_scale_bfp);
     }
 
