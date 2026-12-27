@@ -623,32 +623,41 @@ void aec_priv_bfp_complex_s32_recalc_energy_one_bin(
         unsigned num_phases,
         unsigned recalc_bin)
 {
-    int32_t sum_out_data = 0;
-    bfp_s32_t sum_out;
-    bfp_s32_init(&sum_out, &sum_out_data, AEC_ZEROVAL_EXP, 1, 0);
+    // The sum of the squared magnitude of the bin over all phases, in 64 bits, at the
+    // exponent of X_energy with GUARD_BITS more bits. One phase gives at most 2^63.
+    enum { GUARD_BITS = 28 };
+    const uint64_t limit = (uint64_t)INT32_MAX << GUARD_BITS;
+    uint64_t sum = 0;
 
-    int32_t t=0;
-    bfp_s32_t temp_out;
-    bfp_s32_init(&temp_out, &t, 0, 1, 0);
-    bfp_complex_s32_t temp_in;
-
-    for(unsigned i=0; i<num_phases-1; i++) {
-        bfp_complex_s32_init(&temp_in, &X_fifo[i].data[recalc_bin], X_fifo[i].exp, 1, 1);
-        bfp_complex_s32_squared_mag(&temp_out, &temp_in);
-        bfp_s32_add(&sum_out, &sum_out, &temp_out);
+    for(unsigned i=0; i<num_phases; i++) {
+        const bfp_complex_s32_t *phase = (i < num_phases-1) ? &X_fifo[i] : X;
+        const int64_t re = phase->data[recalc_bin].re;
+        const int64_t im = phase->data[recalc_bin].im;
+        uint64_t mag = (uint64_t)(re*re) + (uint64_t)(im*im);
+        const int shl = 2*phase->exp - (X_energy->exp - GUARD_BITS);
+        if(shl <= -64) {
+            mag = 0;
+        } else if(shl < 0) {
+            mag >>= -shl;
+        } else if((shl >= 64) ? (mag != 0) : ((mag << shl) >> shl != mag)) {
+            mag = limit;
+        } else {
+            mag <<= shl;
+        }
+        // Each term and the sum stay at or below the limit: no overflow of 64 bits
+        sum += (mag > limit) ? limit : mag;
+        if(sum > limit) {
+            sum = limit;
+        }
     }
-    bfp_complex_s32_init(&temp_in, &X->data[recalc_bin], X->exp, 1, 1);
-
-    bfp_complex_s32_squared_mag(&temp_out, &temp_in);
-    bfp_s32_add(&sum_out, &sum_out, &temp_out);
-    bfp_s32_use_exponent(&sum_out, X_energy->exp);
+    const int32_t energy = (int32_t)(sum >> GUARD_BITS);
 
     // manage headroom mismatch
-    X_energy->data[recalc_bin] = sum_out.data[0];
-    if(sum_out.hr < X_energy->hr) {
-        X_energy->hr = sum_out.hr;
+    X_energy->data[recalc_bin] = energy;
+    const headroom_t hr = HR_S32(energy);
+    if(hr < X_energy->hr) {
+        X_energy->hr = hr;
     }
-    //printf("after recalc 0x%lx\n",X_energy->data[recalc_bin]);
 }
 
 void aec_priv_update_total_X_energy(
